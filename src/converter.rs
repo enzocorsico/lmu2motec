@@ -121,7 +121,12 @@ pub fn convert_file_with_progress(
             official_duration: None,
             complete: last.complete,
         };
-        let session = build_lap_session(&database, &overview, &combined_lap, event_sampling)?;
+        let timebase = combined_session_timebase(&laps);
+        let session_lap = standalone_session_lap(&combined_lap, timebase);
+        let mut session = build_lap_session(&database, &overview, &session_lap, event_sampling)?;
+        if let Some(timebase) = timebase {
+            fit_channels_to_duration(&mut session.channels, timebase);
+        }
         let metadata = LdMetadata::from_lmu_laps(&overview.metadata, first.number, last.number);
         write_ld_safely(&destination, &metadata, &session.channels, options.validate)?;
         write_ldx(
@@ -234,14 +239,22 @@ fn standalone_timebase(lap: &crate::lmu::Lap) -> Option<StandaloneTimebase> {
             (duration * f64::from(frequency)).round()
         } else {
             // MoTeC displays beacon-to-beacon lap durations by truncating
-            // sub-millisecond fractions, not by rounding them.
-            (duration * f64::from(frequency)).floor()
+            // sub-millisecond fractions. The beacon itself is first rounded
+            // to the nearest microsecond, so use the exact same two steps.
+            (seconds_to_microseconds(duration) / 1_000) as f64
         };
         StandaloneTimebase {
             ticks: ticks.max(1.0) as usize,
             frequency,
         }
     })
+}
+
+fn combined_session_timebase(laps: &[crate::lmu::Lap]) -> Option<StandaloneTimebase> {
+    (laps.len() == 1)
+        .then(|| laps.first())
+        .flatten()
+        .and_then(standalone_timebase)
 }
 
 fn standalone_session_lap(
@@ -300,14 +313,15 @@ fn seconds_to_microseconds(seconds: f64) -> u64 {
 }
 
 fn fit_channels_to_duration(
-    channels: &mut Vec<crate::telemetry::TelemetryChannel>,
+    channels: &mut [crate::telemetry::TelemetryChannel],
     timebase: StandaloneTimebase,
 ) {
     for channel in channels.iter_mut() {
-        let maximum_count = timebase
+        let numerator = timebase
             .ticks
-            .saturating_mul(usize::from(channel.frequency))
-            / usize::from(timebase.frequency);
+            .saturating_mul(usize::from(channel.frequency));
+        let denominator = usize::from(timebase.frequency);
+        let maximum_count = numerator.saturating_add(denominator.saturating_sub(1)) / denominator;
         channel.values.truncate(maximum_count.max(1));
     }
 
@@ -512,7 +526,7 @@ mod tests {
             },
         );
 
-        assert_eq!(channels[0].values.len(), 12);
+        assert_eq!(channels[0].values.len(), 13);
         assert_eq!(channels[1].frequency, 1_000);
         assert_eq!(channels[1].values.len(), 1_250);
     }
@@ -547,6 +561,38 @@ mod tests {
 
         assert_eq!(timebase.frequency, 1_000);
         assert_eq!(timebase.ticks, 95_629);
+    }
+
+    #[test]
+    fn standalone_timed_lap_matches_beacon_rounding_at_millisecond_boundary() {
+        let timed_lap = crate::lmu::Lap {
+            number: 3,
+            start_ts: 0.0,
+            end_ts: 94.30,
+            official_duration: Some(94.2969996),
+            complete: true,
+        };
+
+        let timebase = standalone_timebase(&timed_lap).unwrap();
+
+        assert_eq!(timebase.frequency, 1_000);
+        assert_eq!(timebase.ticks, 94_297);
+    }
+
+    #[test]
+    fn single_combined_outlap_can_use_the_precise_standalone_timebase() {
+        let outlap = crate::lmu::Lap {
+            number: 0,
+            start_ts: 13.295,
+            end_ts: 110.240,
+            official_duration: None,
+            complete: true,
+        };
+
+        let timebase = combined_session_timebase(std::slice::from_ref(&outlap)).unwrap();
+
+        assert_eq!(timebase.frequency, 2_000);
+        assert_eq!(timebase.ticks, 193_890);
     }
 
     #[test]
