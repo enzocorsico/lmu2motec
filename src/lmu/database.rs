@@ -179,21 +179,36 @@ impl LmuDatabase {
 
     fn read_laps(&self, recording_end: f64) -> Result<Vec<Lap>> {
         let mut statement = self.connection.prepare(
-            "SELECT TRY_CAST(ts AS DOUBLE), TRY_CAST(value AS INTEGER) FROM \"Lap\" ORDER BY ts",
+            "SELECT TRY_CAST(ts AS DOUBLE), TRY_CAST(value AS INTEGER) \
+             FROM \"Lap\" ORDER BY ts",
         )?;
         let rows =
             statement.query_map([], |row| Ok((row.get::<_, f64>(0)?, row.get::<_, i32>(1)?)))?;
         let markers = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut statement = self.connection.prepare(
+            "SELECT TRY_CAST(ts AS DOUBLE), TRY_CAST(value AS DOUBLE) \
+             FROM \"Lap Time\" \
+             WHERE TRY_CAST(ts AS DOUBLE) IS NOT NULL \
+             ORDER BY ts",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, f64>(0)?, row.get::<_, Option<f64>>(1)?))
+        })?;
+        let lap_times = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         let mut laps = Vec::with_capacity(markers.len());
         for (index, (start_ts, number)) in markers.iter().enumerate() {
             let next = markers.get(index + 1);
             let end_ts = next.map_or(recording_end, |row| row.0);
             let number = u16::try_from(*number)
                 .with_context(|| format!("invalid lap number {number} at timestamp {start_ts}"))?;
+            let official_duration = next
+                .and_then(|row| matching_lap_time(&lap_times, row.0))
+                .filter(|duration| number > 0 && duration.is_finite() && *duration > 0.0);
             laps.push(Lap {
                 number,
                 start_ts: *start_ts,
                 end_ts,
+                official_duration,
                 complete: next.is_some(),
             });
         }
@@ -206,6 +221,23 @@ impl LmuDatabase {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
+}
+
+const LAP_TIME_MATCH_TOLERANCE_SECONDS: f64 = 0.001;
+
+fn matching_lap_time(lap_times: &[(f64, Option<f64>)], timestamp: f64) -> Option<f64> {
+    lap_times
+        .iter()
+        .filter(|(candidate_ts, _)| candidate_ts.is_finite())
+        .min_by(|(left_ts, _), (right_ts, _)| {
+            (left_ts - timestamp)
+                .abs()
+                .total_cmp(&(right_ts - timestamp).abs())
+        })
+        .filter(|(candidate_ts, _)| {
+            (candidate_ts - timestamp).abs() <= LAP_TIME_MATCH_TOLERANCE_SECONDS
+        })
+        .and_then(|(_, duration)| *duration)
 }
 
 fn maximum_distance_mm(values: &[Option<f64>]) -> Option<u32> {
@@ -268,5 +300,29 @@ mod tests {
         ];
 
         assert_eq!(maximum_distance_mm(&values), Some(4_631_255));
+    }
+
+    #[test]
+    fn lap_time_matching_accepts_a_small_timestamp_offset() {
+        let lap_times = vec![(100.0005, Some(98.05760192871094))];
+
+        assert_eq!(
+            matching_lap_time(&lap_times, 100.0),
+            Some(98.05760192871094)
+        );
+    }
+
+    #[test]
+    fn lap_time_matching_uses_the_nearest_candidate_within_tolerance() {
+        let lap_times = vec![(99.9994, Some(98.0)), (100.0002, Some(97.5))];
+
+        assert_eq!(matching_lap_time(&lap_times, 100.0), Some(97.5));
+    }
+
+    #[test]
+    fn lap_time_matching_rejects_an_unrelated_timestamp() {
+        let lap_times = vec![(100.002, Some(98.0))];
+
+        assert_eq!(matching_lap_time(&lap_times, 100.0), None);
     }
 }

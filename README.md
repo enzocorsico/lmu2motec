@@ -30,6 +30,9 @@ Each recording gets its own subfolder in the selected output folder. Depending
 on the selected mode, it contains one `.ld` file per lap, a single `.ld` file
 with all completed laps, or only the requested lap.
 
+In specific-lap mode, lap 1 is the outlap, lap 2 is the first timed lap, and so
+on, matching the lap order shown by MoTeC.
+
 Each `.ld` export includes a matching `.ldx` sidecar containing the event,
 venue and track length details used by MoTeC i2. Combined exports also store the
 lap beacons in this file so MoTeC can split the single telemetry file into laps.

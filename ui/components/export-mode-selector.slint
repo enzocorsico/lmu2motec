@@ -31,9 +31,10 @@ export component ExportModeSelector inherits HorizontalLayout {
     }
 
     Text {
-        text: "Lap number";
-        color: root.mode == 2 ? #d8e2eb : #637586;
+        text: "Lap (1 = outlap)";
+        color: #d8e2eb;
         vertical-alignment: center;
+        visible: root.mode == 2;
     }
 
     SpinBox {
@@ -41,7 +42,8 @@ export component ExportModeSelector inherits HorizontalLayout {
         minimum: 1;
         maximum: 9999;
         value <=> root.requested-lap;
-        enabled: !root.busy && root.mode == 2;
+        enabled: !root.busy;
+        visible: root.mode == 2;
         edited(value) => {
             root.requested-lap = value;
             root.settings-changed();
