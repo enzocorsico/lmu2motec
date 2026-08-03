@@ -78,6 +78,11 @@ pub struct Lap {
     pub number: u16,
     pub start_ts: f64,
     pub end_ts: f64,
+    /// The lap time reported by LMU when this lap was completed.
+    ///
+    /// This is more precise than subtracting the timestamps of two `Lap`
+    /// events, which are quantized to the telemetry update interval.
+    pub official_duration: Option<f64>,
     pub complete: bool,
 }
 

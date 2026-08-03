@@ -179,21 +179,34 @@ impl LmuDatabase {
 
     fn read_laps(&self, recording_end: f64) -> Result<Vec<Lap>> {
         let mut statement = self.connection.prepare(
-            "SELECT TRY_CAST(ts AS DOUBLE), TRY_CAST(value AS INTEGER) FROM \"Lap\" ORDER BY ts",
+            "SELECT TRY_CAST(l.ts AS DOUBLE), TRY_CAST(l.value AS INTEGER), \
+             TRY_CAST(lt.value AS DOUBLE) \
+             FROM \"Lap\" l \
+             LEFT JOIN \"Lap Time\" lt ON lt.ts = l.ts \
+             ORDER BY l.ts",
         )?;
-        let rows =
-            statement.query_map([], |row| Ok((row.get::<_, f64>(0)?, row.get::<_, i32>(1)?)))?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, f64>(0)?,
+                row.get::<_, i32>(1)?,
+                row.get::<_, Option<f64>>(2)?,
+            ))
+        })?;
         let markers = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         let mut laps = Vec::with_capacity(markers.len());
-        for (index, (start_ts, number)) in markers.iter().enumerate() {
+        for (index, (start_ts, number, _)) in markers.iter().enumerate() {
             let next = markers.get(index + 1);
             let end_ts = next.map_or(recording_end, |row| row.0);
             let number = u16::try_from(*number)
                 .with_context(|| format!("invalid lap number {number} at timestamp {start_ts}"))?;
+            let official_duration = next
+                .and_then(|row| row.2)
+                .filter(|duration| number > 0 && duration.is_finite() && *duration > 0.0);
             laps.push(Lap {
                 number,
                 start_ts: *start_ts,
                 end_ts,
+                official_duration,
                 complete: next.is_some(),
             });
         }

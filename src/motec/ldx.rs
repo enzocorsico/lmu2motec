@@ -53,17 +53,20 @@ fn ldx_xml(laps: &[Lap], event: &str, venue: &str, venue_length_mm: Option<u32>)
          <MarkerGroup Name=\"Beacons\" Index=\"3\">\n",
     );
 
-    if let Some(first) = laps.first() {
-        for (index, lap) in laps.iter().skip(1).enumerate() {
-            let elapsed_microseconds = ((lap.start_ts - first.start_ts) * 1_000_000.0)
-                .round()
-                .max(0.0) as u64;
-            writeln!(
-                xml,
-                "<Marker Version=\"100\" ClassName=\"BCN\" Name=\"Manual.{}\" Flags=\"77\" Time=\"{elapsed_microseconds}.000000\"/>",
-                index + 1
-            )
-            .expect("writing to a string cannot fail");
+    if laps.len() > 1 {
+        let mut elapsed_microseconds = 0u64;
+        for (index, pair) in laps.windows(2).enumerate() {
+            let lap = &pair[0];
+            let next = &pair[1];
+            // `Lap` event timestamps are quantized to LMU's telemetry update
+            // interval. Use the official completed lap time when available so
+            // MoTeC's beacon-to-beacon lap times retain millisecond precision.
+            let lap_microseconds = microseconds(
+                lap.official_duration
+                    .unwrap_or(next.start_ts - lap.start_ts),
+            );
+            elapsed_microseconds = elapsed_microseconds.saturating_add(lap_microseconds);
+            write_beacon(&mut xml, index + 1, elapsed_microseconds);
         }
     }
 
@@ -100,6 +103,18 @@ fn ldx_xml(laps: &[Lap], event: &str, venue: &str, venue_length_mm: Option<u32>)
     xml
 }
 
+fn microseconds(seconds: f64) -> u64 {
+    (seconds * 1_000_000.0).round().max(0.0) as u64
+}
+
+fn write_beacon(xml: &mut String, index: usize, elapsed_microseconds: u64) {
+    writeln!(
+        xml,
+        "<Marker Version=\"100\" ClassName=\"BCN\" Name=\"Manual.{index}\" Flags=\"77\" Time=\"{elapsed_microseconds}.000000\"/>"
+    )
+    .expect("writing to a string cannot fail");
+}
+
 fn metres_text(millimetres: u32) -> String {
     let metres = millimetres / 1_000;
     let remainder = millimetres % 1_000;
@@ -132,9 +147,9 @@ mod tests {
     #[test]
     fn combined_session_creates_beacons_between_laps() {
         let laps = vec![
-            lap(1, 10.0, 110.0),
-            lap(2, 110.0, 230.5),
-            lap(3, 230.5, 340.0),
+            lap(0, 10.0, 110.0, None),
+            lap(1, 110.0, 230.5, Some(120.4976)),
+            lap(2, 230.5, 340.0, Some(109.4873)),
         ];
 
         let xml = ldx_xml(
@@ -145,7 +160,7 @@ mod tests {
         );
 
         assert!(xml.contains("Name=\"Manual.1\" Flags=\"77\" Time=\"100000000.000000\""));
-        assert!(xml.contains("Name=\"Manual.2\" Flags=\"77\" Time=\"220500000.000000\""));
+        assert!(xml.contains("Name=\"Manual.2\" Flags=\"77\" Time=\"220497600.000000\""));
         assert!(xml.contains("Id=\"Total Laps\" Value=\"3\""));
         assert!(xml.contains("<String Id=\"Event\" Value=\"Algarve International Circuit\"/>"));
         assert!(xml.contains("<String Id=\"Venue\" Value=\"Algarve International Circuit\"/>"));
@@ -156,7 +171,7 @@ mod tests {
     #[test]
     fn details_escape_xml_and_keep_sub_metre_precision() {
         let xml = ldx_xml(
-            &[lap(1, 0.0, 1.0)],
+            &[lap(1, 0.0, 1.0, Some(1.0))],
             "A & B",
             "Test <Short>",
             Some(4_653_125),
@@ -167,11 +182,31 @@ mod tests {
         assert!(xml.contains("Value=\"4653.125\" Unit=\"m\" DPS=\"1\""));
     }
 
-    fn lap(number: u16, start_ts: f64, end_ts: f64) -> Lap {
+    #[test]
+    fn standalone_timed_lap_has_no_zero_length_outlap_or_inlap() {
+        let xml = ldx_xml(
+            &[lap(1, 100.0, 198.06, Some(98.05760192871094))],
+            "Event",
+            "Venue",
+            None,
+        );
+
+        assert_eq!(xml.matches("ClassName=\"BCN\"").count(), 0);
+    }
+
+    #[test]
+    fn standalone_outlap_has_no_beacon_or_following_inlap() {
+        let xml = ldx_xml(&[lap(0, 38.0675, 243.36, None)], "Event", "Venue", None);
+
+        assert_eq!(xml.matches("ClassName=\"BCN\"").count(), 0);
+    }
+
+    fn lap(number: u16, start_ts: f64, end_ts: f64, official_duration: Option<f64>) -> Lap {
         Lap {
             number,
             start_ts,
             end_ts,
+            official_duration,
             complete: true,
         }
     }
