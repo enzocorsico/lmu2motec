@@ -16,6 +16,34 @@ No command-line interface or development environment is required.
 The corresponding source code for each executable is available from the
 source archives attached automatically to the same tagged release.
 
+## LMU 1.5 compatibility
+
+**lmu2motec 1.5.0 supports LMU 1.5.** This release aligns the converter's
+version with the game. Like 0.1.4, it automatically exports supported channels
+when present in a recording, including engine torque, tyre surface temperatures
+and suspension forces.
+
+### Regenerate the telemetry configuration
+
+If you upgraded LMU and the new channels are missing, the game may still be
+using an older `config.json`. To regenerate it with the current defaults, follow
+these steps.
+
+1. Close Le Mans Ultimate.
+2. In Steam, right-click **Le Mans Ultimate** and select **Manage** →
+   **Browse local files**.
+3. Open `UserData/Telemetry` and rename `config.json` to `config.json.bak` to
+   keep a backup. Leave your `.duckdb` recordings in place.
+4. Restart LMU, enable [telemetry recording](https://guide.lemansultimate.com/hc/en-gb/articles/14524956311695-Telemetry-Recording)
+   and drive at least one complete lap.
+5. Check that LMU created a new `config.json` in the same folder. Convert the
+   new `.duckdb` file and look for channels such as `EngineTorque` and
+   `Susp Force FL` in MoTeC i2.
+
+Only new recordings can contain the additional data. Re-exporting an older
+recording cannot recover channels that LMU did not record. If you customized
+sampling frequencies, reapply those settings to the new file with LMU closed.
+
 ## How to use
 
 1. Open `lmu2motec`.
@@ -44,6 +72,12 @@ can be imported directly in LMU. This option is disabled by default.
 
 You can stop a conversion at any time. The current `.ld` file will be completed
 before the remaining laps are skipped.
+
+### Missing car setup file
+
+If setup export is enabled but no `.svm` file appears, the game language may
+affect whether LMU records the setup. Try switching LMU to **English** before
+recording a new session, then convert the new `.duckdb` file.
 
 ## Opening files in MoTeC i2
 
